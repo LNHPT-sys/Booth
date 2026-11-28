@@ -42,6 +42,14 @@ Next: markers (verse / hook), more tuning of the sound presets on real takes.
 
 ## Done
 
+- Lossless recording: takes are captured as raw samples (AudioWorklet) instead
+  of AAC, in stereo when the mic has it, and saved as 24-bit WAV. Stereo with
+  identical sides, or one dead side, is saved as mono. MediaRecorder runs
+  alongside as a backup and is used alone where worklets aren't available.
+  Edited takes are saved as 24-bit too (were 16-bit).
+- Export file quality: 16-bit (default), 24-bit or 32-bit float; float is never
+  turned down or clipped. Remembered per person.
+- Tests live in `tests/` (run a local server on :8765, then `node tests/...`).
 - Edit tab on every take: drag two gold handles to pick a part, then Keep only
   this (trim), Cut this out (closes the gap), Split at playhead, Loop this part,
   or Re-record from the left handle (punch-in: 2 s of lead-in, replaces the old

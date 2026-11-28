@@ -519,6 +519,10 @@
     <div class="blk"><div class="card">
       <button class="tog" id="tgStems" aria-pressed="true"><span class="t"><span class="lab">Include separate tracks</span><span class="sub">The full song plus one file for the beat and each take.</span></span><span class="sw"><i></i></span></button>
     </div></div>
+    <div class="blk"><h3>File quality</h3><div class="seg">
+      <button class="segb" data-wavfmt="16">16-bit</button><button class="segb" data-wavfmt="24">24-bit</button><button class="segb" data-wavfmt="f32">32-bit float</button>
+    </div>
+    <div class="fxhelp" style="margin:8px 0 0;">16-bit plays anywhere. 24-bit keeps more detail for a studio or mixing app. 32-bit float never clips, for a mixing engineer.</div></div>
     <button class="btn primary big wide" id="exportBtn" disabled><i class="ico" data-ico="share"></i>Export ZIP</button>
     <div class="hint" id="exportNote" style="text-align:center;margin-top:10px;"></div>
   </div>
@@ -1269,23 +1273,33 @@ function fxStatusText(t){
 function fxAllReady(){ return !S.takes.some(t=>t.fxBusy); }
 
 /* ============================ WAV + ZIP ============================ */
-function encodeWAV(buf){
+/* fmt: "16" (default) or "24" for PCM, or "f32" for 32-bit float, which can
+   hold peaks above full scale, so it is never clipped here. */
+function encodeWAV(buf,fmt){
+  fmt=fmt||"16";
   const nc=Math.min(2,buf.numberOfChannels), sr=buf.sampleRate, len=buf.length;
-  const ba=nc*2, ds=len*ba, ab=new ArrayBuffer(44+ds), v=new DataView(ab);
+  const fl=fmt==="f32", bps=fl?4:fmt==="24"?3:2, ba=nc*bps, ds=len*ba, head=fl?58:44;
+  const ab=new ArrayBuffer(head+ds), v=new DataView(ab), u8=new Uint8Array(ab);
   const str=(o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i,s.charCodeAt(i)); };
-  str(0,"RIFF"); v.setUint32(4,36+ds,true); str(8,"WAVE"); str(12,"fmt ");
-  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,nc,true);
-  v.setUint32(24,sr,true); v.setUint32(28,sr*ba,true); v.setUint16(32,ba,true); v.setUint16(34,16,true);
-  str(36,"data"); v.setUint32(40,ds,true);
+  str(0,"RIFF"); v.setUint32(4,head-8+ds,true); str(8,"WAVE"); str(12,"fmt ");
+  v.setUint32(16,fl?18:16,true); v.setUint16(20,fl?3:1,true); v.setUint16(22,nc,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr*ba,true); v.setUint16(32,ba,true); v.setUint16(34,bps*8,true);
+  let o=36;
+  if(fl){ v.setUint16(36,0,true); str(38,"fact"); v.setUint32(42,4,true); v.setUint32(46,len,true); o=50; }
+  str(o,"data"); v.setUint32(o+4,ds,true); o+=8;
   const chs=[]; for(let c=0;c<nc;c++) chs.push(buf.getChannelData(c));
-  let o=44;
   for(let i=0;i<len;i++){
     for(let c=0;c<nc;c++){
-      let s=chs[c][i]; s=s<-1?-1:s>1?1:s;
-      v.setInt16(o,s<0?s*0x8000:s*0x7FFF,true); o+=2;
+      let s=chs[c][i];
+      if(fl){ v.setFloat32(o,s,true); o+=4; continue; }
+      s=s<-1?-1:s>1?1:s;
+      if(bps===3){
+        const n=Math.round(s<0?s*0x800000:s*0x7FFFFF);
+        u8[o]=n&255; u8[o+1]=(n>>8)&255; u8[o+2]=(n>>16)&255; o+=3;
+      } else { v.setInt16(o,s<0?s*0x8000:s*0x7FFF,true); o+=2; }
     }
   }
-  return new Uint8Array(ab);
+  return u8;
 }
 
 const CRCT=(()=>{ const t=new Uint32Array(256);
@@ -1392,6 +1406,14 @@ function loadLatency(){
 /* Auto sound belongs to the person and their voice, so like the latency
    lock it lives outside the session. */
 const AUTO={on:false,preset:"radio"};
+/* Export file format, kept per person like the latency lock. */
+const WAVFMT_LABEL={"16":"16-bit","24":"24-bit","f32":"32-bit float"};
+let wavFmt="16";
+function loadWavFmt(){ try{ const v=localStorage.getItem("booth.wavfmt"); if(WAVFMT_LABEL[v]) wavFmt=v; }catch(e){} }
+function saveWavFmt(){ try{ localStorage.setItem("booth.wavfmt",wavFmt); }catch(e){} }
+function renderWavFmt(){
+  document.querySelectorAll("[data-wavfmt]").forEach(b=>b.classList.toggle("on",b.dataset.wavfmt===wavFmt));
+}
 function loadAuto(){
   try{
     const v=JSON.parse(localStorage.getItem("booth.autofx")||"null");
@@ -1676,6 +1698,7 @@ function probeSync(){
   ENV.secure = !!window.isSecureContext;
   ENV.md = !!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
   ENV.mime = pickMime();
+  ENV.cap = !!(window.AudioWorkletNode&&window.AudioContext&&window.AudioContext.prototype&&"audioWorklet" in window.AudioContext.prototype);
   ENV.host = location.host||"(local)";
   ENV.policy = (function(){
     try{
@@ -1734,7 +1757,7 @@ function renderCheck(){
     ["Frame policy", ENV.policy===null?"not reported":(ENV.policy?"mic allowed":"mic blocked"),
        ENV.policy===null?"":(ENV.policy?"ok":"no")],
     ["Permission", ENV.perm||"not asked yet", ENV.perm==="granted"?"ok":(ENV.perm==="denied"?"no":"")],
-    ["Recorder", ENV.mime||"none", ENV.mime?"ok":"no"],
+    ["Recorder", ENV.cap?"lossless (uncompressed)":(ENV.mime||"none"), (ENV.cap||ENV.mime)?"ok":"no"],
     ["Saving", DB.ok?"on this device":"session only", DB.ok?"ok":"warn"],
     ["Input delay", S.latency?S.latency+" ms corrected":"not set", S.latency?"ok":"warn"]
   ];
@@ -2244,7 +2267,7 @@ function cutBuf(buf,a,b){
   return out;
 }
 function commitBuf(t,buf,offset){
-  t.buffer=buf; t.blob=new Blob([encodeWAV(buf)],{type:"audio/wav"}); t.mime="audio/wav";
+  t.buffer=buf; t.blob=new Blob([encodeWAV(buf,"24")],{type:"audio/wav"}); t.mime="audio/wav";
   t.offset=offset; t.fxBuf=null; t.fxKey=""; t.fxPending=""; t.fxBusy=false; t.fxInfo=null;
 }
 function afterEdit(t){
@@ -2612,10 +2635,95 @@ function countIn(c){
 
 async function getMic(){
   if(stream) return stream;
+  /* stereo if the mic has it (MV88, Zoom XY); a mono mic still gives one channel */
   stream=await navigator.mediaDevices.getUserMedia({
-    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}
+    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:2}}
   });
   return stream;
+}
+
+/* Lossless capture: an AudioWorklet copies the mic's raw samples straight off
+   the audio thread, so a take is never squeezed through AAC. It also stamps
+   the first sample with the audio clock, which places the take exactly instead
+   of trusting when MediaRecorder happened to start. MediaRecorder still runs
+   alongside as a backup, and is used alone where worklets aren't available. */
+const CAP_SRC=`class BoothCap extends AudioWorkletProcessor{
+  constructor(){ super(); this.on=true; this.b=null; this.n=0; this.nc=1; this.t0=-1;
+    this.port.onmessage=e=>{ if(e.data==="stop"){ this.flush(); this.on=false; this.port.postMessage({done:true}); } }; }
+  flush(){ if(this.b&&this.n){ const out=this.b.map(x=>x.slice(0,this.n)); this.port.postMessage({chans:out},out.map(x=>x.buffer)); } this.b=null; this.n=0; }
+  process(inputs){
+    if(!this.on) return false;
+    let inp=inputs[0];
+    if(!inp||!inp.length){ if(this.t0<0) return true; inp=[]; for(let c=0;c<this.nc;c++) inp.push(new Float32Array(128)); }
+    if(this.t0<0){ this.t0=currentTime; this.port.postMessage({t0:currentTime}); }
+    if(!this.b||this.b.length!==inp.length){ this.flush(); this.nc=inp.length; this.b=inp.map(()=>new Float32Array(8192)); }
+    const k=inp[0].length;
+    if(this.n+k>8192) this.flush(), this.b=inp.map(()=>new Float32Array(8192));
+    for(let c=0;c<inp.length;c++) this.b[c].set(inp[c],this.n);
+    this.n+=k;
+    return true;
+  }
+}
+registerProcessor("booth-cap",BoothCap);`;
+const CAP={node:null,sink:null,chunks:[],t0:-1,done:null,ready:null,broken:false,anchor:0};
+function capLoad(c){
+  if(CAP.broken||!c.audioWorklet||!window.AudioWorkletNode) return Promise.reject(new Error("no worklet"));
+  if(!CAP.ready){
+    const url=URL.createObjectURL(new Blob([CAP_SRC],{type:"application/javascript"}));
+    CAP.ready=c.audioWorklet.addModule(url);
+    CAP.ready.then(()=>URL.revokeObjectURL(url),()=>{ URL.revokeObjectURL(url); CAP.broken=true; CAP.ready=null; });
+  }
+  return CAP.ready;
+}
+function capStart(c,src){
+  CAP.chunks=[]; CAP.t0=-1;
+  const node=new AudioWorkletNode(c,"booth-cap",{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
+  node.port.onmessage=e=>{
+    const d=e.data;
+    if(d.t0!=null) CAP.t0=d.t0;
+    if(d.chans) CAP.chunks.push(d.chans);
+    if(d.done&&CAP.done){ const f=CAP.done; CAP.done=null; f(); }
+  };
+  /* a silent path to the speakers keeps the node running in every browser */
+  const sink=c.createGain(); sink.gain.value=0;
+  src.connect(node); node.connect(sink); sink.connect(c.destination);
+  CAP.node=node; CAP.sink=sink; CAP.src=src;
+}
+function capStop(){
+  const node=CAP.node; if(!node) return Promise.resolve();
+  CAP.node=null;
+  return new Promise(res=>{
+    const end=()=>{ try{ CAP.src.disconnect(node); }catch(e){} try{ node.disconnect(); }catch(e){} try{ CAP.sink.disconnect(); }catch(e){} CAP.sink=null; res(); };
+    const tm=setTimeout(()=>{ CAP.done=null; end(); },1500);
+    CAP.done=()=>{ clearTimeout(tm); end(); };
+    try{ node.port.postMessage("stop"); }catch(e){ clearTimeout(tm); CAP.done=null; end(); }
+  });
+}
+/* The captured take, or null if the worklet gave nothing usable (then the
+   MediaRecorder backup is used). A "stereo" take whose sides match, or with
+   one dead side (a mono mic on input 1 of a 2-input interface), is stored as
+   mono so it isn't stuck on one ear. */
+function capBuffer(c){
+  const ks=CAP.chunks; CAP.chunks=[];
+  let n=0, nc=1;
+  for(const k of ks){ n+=k[0].length; if(k.length>nc) nc=k.length; }
+  if(!n) return null;
+  nc=Math.min(2,nc);
+  const chs=[];
+  for(let ch=0;ch<nc;ch++){ const d=new Float32Array(n); let o=0; for(const k of ks){ d.set(k[ch]||k[0],o); o+=k[0].length; } chs.push(d); }
+  let eL=0,eR=0,eD=0;
+  const L=chs[0], R=chs[nc-1];
+  for(let i=0;i<n;i++){ const a=L[i], b=R[i]; eL+=a*a; eR+=b*b; eD+=(a-b)*(a-b); }
+  if(eL===0&&eR===0) return null;
+  let keep=chs;
+  if(nc===2){
+    if(eR<eL*0.001) keep=[L];
+    else if(eL<eR*0.001) keep=[R];
+    else if(eD<Math.max(eL,eR)*0.0001) keep=[L];
+  }
+  const buf=c.createBuffer(keep.length,n,c.sampleRate);
+  keep.forEach((d,i)=>buf.getChannelData(i).set(d));
+  return buf;
 }
 
 async function startRec(){
@@ -2645,23 +2753,30 @@ async function startRec(){
   $("recMeter").hidden=false; syncBarH();
   cancelAnimationFrame(mraf); mraf=requestAnimationFrame(meterTick);
 
+  let lossless=false;
+  try{ await capLoad(c); lossless=true; }catch(e){}
+
   if(S.countIn) await countIn(c);
 
-  recMime=ENV.mime;
-  /* Browsers default to a low, voice-call bitrate; ask for a music one. */
-  const ro={audioBitsPerSecond:256000};
-  if(recMime) ro.mimeType=recMime;
-  try{ recorder=new MediaRecorder(st,ro); }
-  catch(e){
-    try{ recorder=new MediaRecorder(st); recMime=recorder.mimeType||""; }
-    catch(e2){ PUNCH=null; stopMeter(); recLaneEnd(); toast("This browser can't record audio.","bad"); return; }
+  recMime=ENV.mime; recorder=null; chunks=[];
+  if(window.MediaRecorder){
+    /* Browsers default to a low, voice-call bitrate; ask for a music one. */
+    const ro={audioBitsPerSecond:256000};
+    if(recMime) ro.mimeType=recMime;
+    try{ recorder=new MediaRecorder(st,ro); }
+    catch(e){
+      try{ recorder=new MediaRecorder(st); recMime=recorder.mimeType||""; }
+      catch(e2){ recorder=null; }
+    }
+    if(recorder) recorder.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); };
   }
-  chunks=[];
-  recorder.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); };
-  recorder.onstop=finishRec;
+  if(!recorder&&!lossless){ PUNCH=null; stopMeter(); recLaneEnd(); toast("This browser can't record audio.","bad"); return; }
   if(PUNCH) S.playhead=Math.max(0,PUNCH.at-PRE);
   recFrom=S.playhead;
-  recorder.start();
+  /* takes are placed as if the first sample landed now, as MediaRecorder's did */
+  CAP.anchor=c.currentTime;
+  if(lossless){ try{ capStart(c,micSrc); }catch(e){ CAP.node=null; CAP.broken=true; if(!recorder){ PUNCH=null; stopMeter(); recLaneEnd(); toast("This browser can't record audio.","bad"); return; } } }
+  if(recorder) recorder.start();
   S.recording=true; renderUndo(); buzz(18);
   recLaneStart();
   $("recBtn").classList.add("on");
@@ -2671,30 +2786,50 @@ async function startRec(){
   if(PUNCH) toast("Replacing from "+fmt(PUNCH.at).slice(0,7)+" in "+PUNCH.t.name+". You get "+PRE+" s of lead-in; tap stop when you're done.");
 }
 
+let recStopping=false;
 function stopRec(){
-  try{ recorder&&recorder.state!=="inactive"&&recorder.stop(); }catch(e){}
+  if(recStopping) return;
+  recStopping=true;
+  const waits=[capStop()];
+  const r=recorder;
+  if(r&&r.state!=="inactive") waits.push(new Promise(res=>{
+    const tm=setTimeout(res,3000);
+    r.onstop=()=>{ clearTimeout(tm); res(); };
+    try{ r.stop(); }catch(e){ clearTimeout(tm); res(); }
+  }));
   stopSources(); cancelAnimationFrame(raf);
   S.playing=false; setPlayIcon();
+  Promise.all(waits).then(finishRec,finishRec);
 }
 
 async function finishRec(){
+  recStopping=false;
   const pun=PUNCH; PUNCH=null;
   S.recording=false; renderUndo(); buzz([12,40,12]);
   $("recBtn").classList.remove("on");
   $("recBtn").setAttribute("aria-label","Record");
   stopMeter(); recLaneEnd();
   if(monGain){ try{ monGain.disconnect(); }catch(e){} monGain=null; }
-  const blob=new Blob(chunks,{type:recMime||"audio/webm"});
+  const capT0=CAP.t0, raw=capBuffer(AC());
+  const mrBlob=new Blob(chunks,{type:recMime||"audio/webm"});
   chunks=[];
-  if(!blob.size){ toast("That take came back empty — nothing was captured.","bad"); return; }
+  if(!raw&&!mrBlob.size){ toast("That take came back empty — nothing was captured.","bad"); S.playhead=0; renderAll(); renderHeads(); return; }
   try{
-    const buf=await decode(await blob.arrayBuffer());
+    let buf, blob, mime, shift=0;
+    if(raw){
+      /* kept as 24-bit WAV: every bit a phone mic or USB mic delivers, nothing lost */
+      buf=raw; mime="audio/wav"; blob=new Blob([encodeWAV(raw,"24")],{type:mime});
+      if(capT0>=0) shift=capT0-CAP.anchor;
+    } else {
+      buf=await decode(await mrBlob.arrayBuffer()); blob=mrBlob; mime=recMime;
+    }
+    const at=recFrom+shift-S.latency/1000;
     /* no clamp at zero: recording from the top is the normal case, and
        clamping there threw the whole latency correction away */
     if(pun&&S.takes.includes(pun.t)){
-      punchInto(pun.t,buf,recFrom-S.latency/1000,pun.at);
+      punchInto(pun.t,buf,at,pun.at);
     } else {
-      addTake(buf,blob,recMime,recFrom-S.latency/1000,"Take "+(S.takes.length+1),true);
+      addTake(buf,blob,mime,at,"Take "+(S.takes.length+1),true);
       const nt=S.takes[S.takes.length-1];
       toast("Take "+S.takes.length+" captured — "+fmt(buf.duration).slice(0,5)+
         (nt&&fxActive(nt)?". "+FX_LABEL[nt.fx.preset]+" is on and rendering; hold the raw button to compare. ":". ")+
@@ -2781,22 +2916,24 @@ async function doExport(){
   try{
     const base=safeName(S.beat?S.beat.name:"booth");
     const files=[];
+    const wf=wavFmt;
     const mix=await renderMixBuffer(false);
-    clipGuard(mix);
-    files.push({name:base+"_mix.wav",data:encodeWAV(mix)});
+    if(wf!=="f32") clipGuard(mix);        /* a float file can't clip, so it's left at full level */
+    files.push({name:base+"_mix.wav",data:encodeWAV(mix,wf)});
     if(S.stems){
-      if(S.beat) files.push({name:"stems/beat.wav",data:encodeWAV(S.beat.buffer)});
+      if(S.beat) files.push({name:"stems/beat.wav",data:encodeWAV(S.beat.buffer,wf)});
       for(let i=0;i<S.takes.length;i++){
         const t=S.takes[i];
         btn.textContent="Rendering stem "+(i+1)+"/"+S.takes.length+"…";
         const b=await renderStem(t);
-        files.push({name:"stems/"+String(i+1).padStart(2,"0")+"_"+safeName(t.name)+".wav",data:encodeWAV(b)});
+        files.push({name:"stems/"+String(i+1).padStart(2,"0")+"_"+safeName(t.name)+".wav",data:encodeWAV(b,wf)});
       }
     }
     const notes=
       "BOOTH session\n"+
       "beat: "+(S.beat?S.beat.name:"(none)")+"\n"+
       "length: "+fmt(duration())+"\n"+
+      "files: "+WAVFMT_LABEL[wf]+" WAV\n"+
       "takes: "+S.takes.length+"\n"+
       "\n"+
       S.takes.map((t,i)=>(i+1)+". "+t.name+" — start "+fmt(t.offset)+", sync "+(t.nudge>0?"+":"")+t.nudge+
@@ -3120,6 +3257,9 @@ bindTog("tgCount","countIn");
 bindTog("tgLoop","loop");
 bindTog("tgStems","stems");
 $("exportBtn").addEventListener("click",doExport);
+document.querySelectorAll("[data-wavfmt]").forEach(b=>b.addEventListener("click",()=>{
+  wavFmt=b.dataset.wavfmt; saveWavFmt(); renderWavFmt();
+}));
 $("recheck").addEventListener("click",async()=>{
   probeSync(); await probeAsync(); renderCheck();
   toast("Microphone check re-run.");
@@ -3313,6 +3453,7 @@ document.addEventListener("keydown",e=>{
   initRanges(document);
   loadLatency();
   loadAuto();
+  loadWavFmt(); renderWavFmt();
   syncBarH();
   try{ new ResizeObserver(()=>{ syncBarH(); layoutForSheet(); }).observe($("dock")); }catch(e){}
   probeSync();
