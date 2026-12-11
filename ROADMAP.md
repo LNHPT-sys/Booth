@@ -42,6 +42,16 @@ Next: markers (verse / hook), more tuning of the sound presets on real takes.
 
 ## Done
 
+- Back up and restore: Sessions → Back up this session / Back up all sessions
+  saves one .booth.zip with the beat, every take (as-is), positions, levels,
+  sounds and settings. Restore from a backup adds them back exactly, as new
+  sessions (never overwrites; same names get "(2)"). An untouched empty
+  session steps aside so a fresh install doesn't keep a blank one.
+- Install as an app: manifest + icons, Settings → Install card (Android button,
+  iPhone Share → Add to Home Screen steps). Works offline after the first
+  visit (service worker: network first, cache when offline).
+- Kept safe: BOOTH asks the browser to keep its storage (after the first take
+  at the latest), shown in the mic-check list.
 - Lossless recording: takes are captured as raw samples (AudioWorklet) instead
   of AAC, in stereo when the mic has it, and saved as 24-bit WAV. Stereo with
   identical sides, or one dead side, is saved as mono. MediaRecorder runs

@@ -10,6 +10,9 @@
 <meta name="apple-mobile-web-app-title" content="BOOTH">
 <meta name="mobile-web-app-capable" content="yes">
 <title>BOOTH</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
@@ -370,6 +373,8 @@
   .abbtn{touch-action:none;}
 
   /* sessions */
+  .btncol{display:flex;flex-direction:column;gap:8px;}
+  .okline{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;color:var(--go);padding:4px 0 2px;}
   .sess{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);}
   .sess:last-child{border-bottom:0;}
   .sess .open{flex:1;min-width:0;text-align:left;background:transparent;border:0;padding:4px 0;}
@@ -481,8 +486,17 @@
       <button class="btn danger wide sm" id="clearSess" style="margin-top:10px;"><i class="ico" data-ico="trash"></i>Clear this session</button>
     </div>
     <div class="blk"><h3>Saved on this phone · <span id="sessMeta"></span></h3><div class="card" id="sessList"></div></div>
+    <div class="blk"><h3>Backup</h3>
+      <div class="btncol">
+        <button class="btn wide sm" id="backupOne"><i class="ico" data-ico="share"></i>Back up this session</button>
+        <button class="btn wide sm" id="backupAll"><i class="ico" data-ico="folder"></i>Back up all sessions</button>
+        <button class="btn wide sm" id="restoreBtn"><i class="ico" data-ico="plus"></i>Restore from a backup</button>
+      </div>
+      <div class="fxhelp" style="margin:10px 0 0;">A backup is one file with the beat, every take, and exactly where everything sits. Keep it in Files or iCloud. Restoring adds it as a new session, so nothing here gets replaced.</div>
+    </div>
   </div>
 </section>
+<input type="file" id="restoreFile" accept=".zip,.booth,application/zip,application/x-zip-compressed,application/octet-stream" hidden>
 
 <!-- settings -->
 <section class="sheet tall" id="sh-settings" aria-label="Settings"><div class="grab" data-grab></div>
@@ -498,6 +512,13 @@
       <div class="seg">
         <button class="segb" data-auto="clean">Clean</button><button class="segb" data-auto="radio">Radio</button>
         <button class="segb" data-auto="adlib">Adlib</button><button class="segb" data-auto="doubles">Doubles</button>
+      </div>
+    </div>
+    <div class="blk"><h3>Install</h3>
+      <div class="card" style="padding:12px 14px;" id="installCard">
+        <div style="font-weight:600;font-size:15px;" id="instTitle">Put BOOTH on your home screen</div>
+        <div class="hint" id="instSub" style="margin-top:3px;"></div>
+        <button class="btn primary wide sm" id="installBtn" style="margin-top:12px;" hidden>Install BOOTH</button>
       </div>
     </div>
     <div class="blk"><h3>Microphone</h3>
@@ -1487,21 +1508,24 @@ function scheduleSave(){
   clearTimeout(saveTimer);
   saveTimer=setTimeout(saveProject,700);
 }
+function projRecord(){
+  return {
+    name:S.name,
+    beat: S.beat?{name:S.beat.name,blob:S.beat.blob,bpm:S.beat.bpm||0}:null,
+    beatVol:S.beat?S.beatVol:0.85,
+    countIn:S.countIn, loop:S.loop, stems:S.stems,
+    takes:S.takes.map(t=>({
+      name:t.name, blob:t.blob, mime:t.mime, offset:t.offset,
+      nudge:t.nudge, gain:t.gain, pan:t.pan, mute:t.mute, solo:t.solo,
+      recorded:!!t.recorded, fx:t.fx?{preset:t.fx.preset,amount:t.fx.amount,verb:t.fx.verb,echo:t.fx.echo,tune:{mode:t.fx.tune.mode,root:t.fx.tune.root,scale:t.fx.tune.scale}}:null
+    }))
+  };
+}
 async function saveProject(){
   if(!DB.ok||!S.sid) return;
   const id=S.sid;
   try{
-    await idbPut("p:"+id,{
-      name:S.name,
-      beat: S.beat?{name:S.beat.name,blob:S.beat.blob,bpm:S.beat.bpm||0}:null,
-      beatVol:S.beat?S.beatVol:0.85,
-      countIn:S.countIn, loop:S.loop, stems:S.stems,
-      takes:S.takes.map(t=>({
-        name:t.name, blob:t.blob, mime:t.mime, offset:t.offset,
-        nudge:t.nudge, gain:t.gain, pan:t.pan, mute:t.mute, solo:t.solo,
-        recorded:!!t.recorded, fx:t.fx?{preset:t.fx.preset,amount:t.fx.amount,verb:t.fx.verb,echo:t.fx.echo,tune:{mode:t.fx.tune.mode,root:t.fx.tune.root,scale:t.fx.tune.scale}}:null
-      }))
-    });
+    await idbPut("p:"+id,projRecord());
     let e=SESS.list.find(x=>x.id===id);
     if(!e){ e={id:id}; SESS.list.push(e); }
     if(id===S.sid){ e.name=S.name; e.beat=S.beat?S.beat.name:""; e.takes=S.takes.length; }
@@ -1759,6 +1783,7 @@ function renderCheck(){
     ["Permission", ENV.perm||"not asked yet", ENV.perm==="granted"?"ok":(ENV.perm==="denied"?"no":"")],
     ["Recorder", ENV.cap?"lossless (uncompressed)":(ENV.mime||"none"), (ENV.cap||ENV.mime)?"ok":"no"],
     ["Saving", DB.ok?"on this device":"session only", DB.ok?"ok":"warn"],
+    ["Kept safe", ENV.persist?"yes":(ENV.persist===false?"not yet: install or back up":"not reported"), ENV.persist?"ok":(ENV.persist===false?"warn":"")],
     ["Input delay", S.latency?S.latency+" ms corrected":"not set", S.latency?"ok":"warn"]
   ];
   if(ENV.micErr) rows.push(["Last mic error",ENV.micErr,"no"]);
@@ -2856,6 +2881,7 @@ function addTake(buffer,blob,mime,offset,name,recorded){
     renderFx(t);
   }
   renderAll(); scheduleSave();
+  if(!ENV.persist) keepStorage(true);
 }
 
 /* ============================ export ============================ */
@@ -2964,14 +2990,14 @@ async function doExport(){
   btn.textContent=old; btn.disabled=false;
 }
 
-function blobDownload(blob,name){
+function blobDownload(blob,name,msg){
   try{
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
     a.href=url; a.download=name; a.rel="noopener";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),8000);
-    toast("Saved "+name+" — open it in Files and unzip for your WAVs.","good");
+    toast(msg||("Saved "+name+" — open it in Files and unzip for your WAVs."),"good");
   }catch(e){
     toast("The browser blocked that download. Allow downloads for this site and export again.","bad");
   }
@@ -3447,6 +3473,194 @@ document.addEventListener("keydown",e=>{
   if(e.code==="Space"){ e.preventDefault(); if(!S.recording){ S.playing?pause():playHere(); } }
 });
 
+
+/* ============================ backups ============================ */
+/* A backup is a plain .zip: booth.json describes each session (names, where
+   every take sits, mix and sound settings) and the audio files sit beside it
+   exactly as they were saved, so nothing is re-encoded. */
+const MIME_EXT={"audio/wav":"wav","audio/x-wav":"wav","audio/wave":"wav","audio/mp4":"m4a","audio/x-m4a":"m4a","audio/aac":"aac",
+  "audio/mpeg":"mp3","audio/mp3":"mp3","audio/webm":"webm","audio/ogg":"ogg","video/mp4":"mp4"};
+function extOf(blob,name){
+  const t=String((blob&&blob.type)||"").split(";")[0];
+  if(MIME_EXT[t]) return MIME_EXT[t];
+  const m=String(name||"").match(/\.([a-z0-9]{2,4})$/i); return m?m[1].toLowerCase():"bin";
+}
+async function bytesOf(blob){ return new Uint8Array(await blob.arrayBuffer()); }
+async function saveBlob(blob,name,msg){
+  if(window.__dl&&window.__dl.save){
+    try{ await window.__dl.save({filename:name,data:blob}); toast(msg,"good"); return; }
+    catch(err){ if(err&&err.code==="declined"){ toast("Cancelled."); return; } }
+  }
+  blobDownload(blob,name,msg);
+}
+async function buildBackup(ids){
+  await flushSave();
+  const files=[], sessions=[];
+  let k=0;
+  for(const id of ids){
+    const rec=DB.ok?await idbGet("p:"+id):(id===S.sid?projRecord():null);
+    if(!rec) continue;
+    const dir="s"+(++k)+"/", out={name:rec.name||"Session",beatVol:rec.beatVol,countIn:rec.countIn,loop:rec.loop,stems:rec.stems,beat:null,takes:[]};
+    if(rec.beat&&rec.beat.blob){
+      const f=dir+"beat."+extOf(rec.beat.blob,rec.beat.name);
+      files.push({name:f,data:await bytesOf(rec.beat.blob)});
+      out.beat={name:rec.beat.name,bpm:rec.beat.bpm||0,mime:rec.beat.blob.type||"",file:f};
+    }
+    let n=0;
+    for(const t of rec.takes||[]){
+      if(!t.blob) continue;
+      const f=dir+"take"+String(++n).padStart(2,"0")+"."+extOf(t.blob,t.name);
+      files.push({name:f,data:await bytesOf(t.blob)});
+      const o=Object.assign({},t); delete o.blob; o.file=f; o.mime=t.mime||t.blob.type||"";
+      out.takes.push(o);
+    }
+    sessions.push(out);
+  }
+  const json={app:"BOOTH",kind:"backup",version:1,made:new Date().toISOString(),sessions:sessions};
+  files.unshift({name:"booth.json",data:new TextEncoder().encode(JSON.stringify(json,null,1))});
+  return {zip:zipStore(files),count:sessions.length};
+}
+async function backupSessions(all){
+  if(S.recording){ toast("Stop recording first."); return; }
+  if(!all&&!S.beat&&!S.takes.length){ toast("This session is empty, so there's nothing to back up yet."); return; }
+  const btn=$(all?"backupAll":"backupOne"), old=btn.innerHTML;
+  btn.disabled=true; btn.textContent="Packing…";
+  try{
+    const ids=all&&DB.ok?SESS.list.map(x=>x.id):[S.sid];
+    const {zip,count}=await buildBackup(ids);
+    const day=new Date().toISOString().slice(0,10);
+    const name=(all?"BOOTH_backup_"+day:safeName(S.name)+"_"+day)+".booth.zip";
+    await saveBlob(zip,name,"Saved "+name+" ("+count+(count===1?" session":" sessions")+"). Keep it in Files or iCloud.");
+  }catch(e){
+    toast("Backup failed: "+(e.message||e),"bad");
+  }
+  btn.innerHTML=old; btn.disabled=false;
+}
+/* Reads a stored (uncompressed) zip through its central directory. */
+function readZip(u8){
+  const v=new DataView(u8.buffer,u8.byteOffset,u8.byteLength), out={};
+  let e=-1;
+  for(let i=u8.length-22;i>=Math.max(0,u8.length-65557);i--){ if(v.getUint32(i,true)===0x06054B50){ e=i; break; } }
+  if(e<0) throw new Error("not a zip file");
+  const n=v.getUint16(e+10,true); let o=v.getUint32(e+16,true);
+  const dec=new TextDecoder();
+  for(let k=0;k<n;k++){
+    if(v.getUint32(o,true)!==0x02014B50) throw new Error("damaged zip");
+    const method=v.getUint16(o+10,true), size=v.getUint32(o+20,true);
+    const nl=v.getUint16(o+28,true), xl=v.getUint16(o+30,true), cl=v.getUint16(o+32,true), lo=v.getUint32(o+42,true);
+    const name=dec.decode(u8.subarray(o+46,o+46+nl));
+    if(method!==0) throw new Error("this zip was re-compressed");
+    const start=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true);
+    out[name]=u8.subarray(start,start+size);
+    o+=46+nl+xl+cl;
+  }
+  return out;
+}
+const num=(x,d)=>typeof x==="number"&&isFinite(x)?x:d;
+async function restoreBackup(file){
+  if(!sessGuard()) return;
+  if(!DB.ok){ toast("Saving is off in this browser, so a backup can't be restored here. Open BOOTH in a normal (not private) window.","bad"); return; }
+  let z, info;
+  try{
+    z=readZip(new Uint8Array(await file.arrayBuffer()));
+    info=JSON.parse(new TextDecoder().decode(z["booth.json"]||new Uint8Array()));
+    if(!info||info.app!=="BOOTH"||!Array.isArray(info.sessions)) throw new Error("x");
+  }catch(e){
+    toast(e&&/re-compressed/.test(e.message)
+      ? "That zip was re-packed by another app, so BOOTH can't read it. Use the original backup file."
+      : "That isn't a BOOTH backup. Pick a file made with Back up this session or Back up all sessions.","bad");
+    return;
+  }
+  SESS.busy=true;
+  let first=null, added=0;
+  /* an untouched empty session (like the one a fresh install starts with) makes way */
+  const emptyId=(!S.beat&&!S.takes.length)?S.sid:null;
+  try{
+    await flushSave();
+    for(const se of info.sessions){
+      const blobOf=(f,mime)=>z[f]?new Blob([z[f]],{type:mime||""}):null;
+      const rec={
+        name:String(se.name||"Restored session").slice(0,40),
+        beat:null, beatVol:num(se.beatVol,0.85),
+        countIn:typeof se.countIn==="boolean"?se.countIn:true, loop:!!se.loop, stems:se.stems!==false, takes:[]
+      };
+      if(se.beat&&z[se.beat.file]) rec.beat={name:String(se.beat.name||"beat"),bpm:num(se.beat.bpm,0),blob:blobOf(se.beat.file,se.beat.mime)};
+      for(const t of se.takes||[]){
+        const b=blobOf(t.file,t.mime); if(!b) continue;
+        rec.takes.push({name:String(t.name||"Take").slice(0,30),blob:b,mime:String(t.mime||""),offset:num(t.offset,0),nudge:num(t.nudge,0),
+          gain:num(t.gain,1),pan:num(t.pan,0),mute:!!t.mute,solo:!!t.solo,recorded:!!t.recorded,fx:t.fx||null});
+      }
+      let name=rec.name, i=2;
+      while(SESS.list.some(x=>x.name===name&&x.id!==emptyId)) name=rec.name+" ("+(i++)+")";
+      rec.name=name;
+      const id=newId();
+      await idbPut("p:"+id,rec);
+      SESS.list.push({id:id,name:name,beat:rec.beat?rec.beat.name:"",takes:rec.takes.length,updated:Date.now()});
+      if(!first) first=id;
+      added++;
+    }
+    await idbPut("index",SESS.list);
+  }finally{ SESS.busy=false; }
+  if(!first){ toast("That backup has no sessions in it.","bad"); return; }
+  await openSession(first);
+  if(emptyId&&emptyId!==S.sid){
+    SESS.list=SESS.list.filter(x=>x.id!==emptyId);
+    await idbDel("p:"+emptyId); await idbPut("index",SESS.list);
+  }
+  renderSessions();
+  toast(added===1?"Restored "+S.name+".":"Restored "+added+" sessions. Opened "+S.name+"; the rest are in your Sessions list.","good");
+}
+$("backupOne").addEventListener("click",()=>backupSessions(false));
+$("backupAll").addEventListener("click",()=>backupSessions(true));
+$("restoreBtn").addEventListener("click",()=>{ if(sessGuard()) $("restoreFile").click(); });
+$("restoreFile").addEventListener("change",async e=>{
+  const f=e.target.files&&e.target.files[0]; e.target.value="";
+  if(f){ await restoreBackup(f); closeSheet(); }
+});
+
+/* ============================ install & keeping data ============================ */
+/* Browsers may clear a site's saved data when it goes unused; asking for
+   persistent storage (and installing to the home screen) stops that. */
+async function keepStorage(ask){
+  try{
+    if(!(navigator.storage&&navigator.storage.persisted)) { ENV.persist=null; return; }
+    ENV.persist=await navigator.storage.persisted();
+    if(!ENV.persist&&ask&&navigator.storage.persist) ENV.persist=await navigator.storage.persist();
+  }catch(e){ ENV.persist=null; }
+  renderCheck();
+}
+let installEvt=null;
+function isInstalled(){
+  return !!((window.matchMedia&&matchMedia("(display-mode: standalone)").matches)||navigator.standalone);
+}
+function renderInstall(){
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const t=$("instTitle"), sub=$("instSub"), b=$("installBtn");
+  b.hidden=true;
+  if(isInstalled()){
+    t.textContent="Installed";
+    sub.textContent="You're using BOOTH as an app. Its sessions stay put even if you don't open it for a while.";
+  } else if(installEvt){
+    t.textContent="Put BOOTH on your home screen";
+    sub.textContent="It opens full screen like an app, works offline, and your sessions won't get cleared if you don't open it for a while.";
+    b.hidden=false;
+  } else if(ios){
+    t.textContent="Put BOOTH on your home screen";
+    sub.textContent="Tap the Share button (in Edge, tap ⋯ then Share), scroll down and tap Add to Home Screen. On iPhone the app keeps its own saved sessions: back up here first, then restore the backup inside the app.";
+  } else {
+    t.textContent="Put BOOTH on your home screen";
+    sub.textContent="Open your browser's menu and choose Install app or Add to Home screen. It opens like an app and keeps your sessions safe.";
+  }
+}
+window.addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); installEvt=e; renderInstall(); });
+window.addEventListener("appinstalled",()=>{ installEvt=null; renderInstall(); toast("BOOTH is on your home screen.","good"); });
+$("installBtn").addEventListener("click",async()=>{
+  if(!installEvt) return;
+  const ev=installEvt; installEvt=null;
+  try{ ev.prompt(); await ev.userChoice; }catch(e){}
+  renderInstall();
+});
+
 /* ============================ boot ============================ */
 (async function boot(){
   hydrateIcons();
@@ -3470,6 +3684,11 @@ document.addEventListener("keydown",e=>{
 
   await probeAsync();
   renderCheck();
+  renderInstall();
+  keepStorage(!!(S.beat||S.takes.length||SESS.list.length>1));
+  if("serviceWorker" in navigator&&(location.protocol==="https:"||location.hostname==="localhost")){
+    try{ navigator.serviceWorker.register("sw.js"); }catch(e){}
+  }
 })();
 
 })();
